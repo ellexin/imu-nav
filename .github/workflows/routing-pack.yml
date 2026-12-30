@@ -8,11 +8,11 @@ on:
       pack_name:
         description: One-word pack name (letters, digits, underscore or hyphen)
         required: true
-        default: Ukraine
+        default: Northwestern-Federal-District
       osm_url:
         description: HTTPS URL of the regional OSM PBF extract
         required: true
-        default: https://download.geofabrik.de/europe/ukraine-latest.osm.pbf
+        default: https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf
       ch_threads:
         description: Rust CH worker threads (profiles are prepared sequentially)
         type: choice
