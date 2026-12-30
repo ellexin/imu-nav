@@ -5,10 +5,14 @@ on:
   merge_group:
   workflow_dispatch:
     inputs:
-      osm_url:
-        description: HTTPS URL of the Ukraine OSM PBF extract
+      pack_name:
+        description: Region name shown in the app and archive filenames
         required: true
-        default: https://download.geofabrik.de/europe/ukraine-latest.osm.pbf
+        default: Northwestern-Federal-District
+      osm_url:
+        description: HTTPS URL of the regional OSM PBF extract
+        required: true
+        default: https://download.geofabrik.de/russia/northwestern-fed-district-latest.osm.pbf
       osm_sha256:
         description: Expected OSM SHA-256, if known; a mismatch fails the build
         required: false
@@ -69,6 +73,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    env:
+      PACK_NAME: ${{ inputs.pack_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v5
@@ -77,6 +83,11 @@ jobs:
           java-version: '21'
       - name: Check available capacity
         run: |
+          if [[ ! "$PACK_NAME" =~ ^[A-Za-z][A-Za-z0-9_-]{0,31}$ ]]; then
+            echo 'Pack name must be one word starting with a letter.' >&2
+            exit 1
+          fi
+          echo "PACK_SLUG=${PACK_NAME,,}" >> "$GITHUB_ENV"
           df -h .
           free -h
           python3 -m unittest discover -s tools/tests -p test_map_pack.py -v
@@ -90,8 +101,8 @@ jobs:
           OSM_SHA256: ${{ inputs.osm_sha256 }}
         run: |
           mkdir -p build/map-source
-          curl --fail --location --retry 3 "$OSM_URL" -o build/map-source/ukraine.osm.pbf
-          actual=$(sha256sum build/map-source/ukraine.osm.pbf | cut -d' ' -f1)
+          curl --fail --location --retry 3 "$OSM_URL" -o "build/map-source/$PACK_SLUG.osm.pbf"
+          actual=$(sha256sum "build/map-source/$PACK_SLUG.osm.pbf" | cut -d' ' -f1)
           if [[ -n "$OSM_SHA256" && "$actual" != "$OSM_SHA256" ]]; then
             echo "OSM SHA-256 mismatch: expected $OSM_SHA256, received $actual" >&2
             exit 1
@@ -103,7 +114,7 @@ jobs:
         run: |
           layers=$(python3 tools/make_map_pack.py --print-layers --resources-dir build/map-resources)
           /usr/bin/time -v -o build/map-build-time.txt java -Xmx5g -jar planetiler.jar \
-            --osm-path=build/map-source/ukraine.osm.pbf --download --output=build/ukraine.pmtiles \
+            --osm-path="build/map-source/$PACK_SLUG.osm.pbf" --download --output="build/$PACK_SLUG.pmtiles" \
             --maxzoom=14 --tile-compression=gzip --only-layers="$layers" --languages=en,uk,ru \
             --exclude-ids=true --threads=2 \
             --storage=mmap --tmpdir=build/map-tmp
@@ -111,15 +122,16 @@ jobs:
       - name: Package and validate one map for both delivery paths
         run: |
           mkdir -p dist
-          python3 tools/make_map_pack.py --tiles build/ukraine.pmtiles --name Ukraine \
-            --out dist/map-ukraine.zip --resources-dir build/map-resources \
+          python3 tools/make_map_pack.py --tiles "build/$PACK_SLUG.pmtiles" --name "$PACK_NAME" \
+            --out "dist/map-$PACK_SLUG.zip" --resources-dir build/map-resources \
             --assets-dir app/src/play/assets/map --source-sha256 "$OSM_SHA256_ACTUAL"
-          python3 tools/verify_map_pack.py dist/map-ukraine.zip --assets-dir app/src/play/assets/map
-          sha256sum dist/map-ukraine.zip > dist/map-ukraine.zip.sha256
+          python3 tools/verify_map_pack.py "dist/map-$PACK_SLUG.zip" --assets-dir app/src/play/assets/map
+          sha256sum "dist/map-$PACK_SLUG.zip" > "dist/map-$PACK_SLUG.zip.sha256"
           python3 - <<'PY'
           import hashlib, json, os, re
           from pathlib import Path
-          files = [Path('build/map-source/ukraine.osm.pbf'), Path('build/ukraine.pmtiles'), Path('dist/map-ukraine.zip')]
+          slug = os.environ['PACK_NAME'].lower()
+          files = [Path(f'build/map-source/{slug}.osm.pbf'), Path(f'build/{slug}.pmtiles'), Path(f'dist/map-{slug}.zip')]
           timing = Path('build/map-build-time.txt').read_text()
           peak = re.search(r'Maximum resident set size \(kbytes\):\s*(\d+)', timing)
           if peak is None:
@@ -142,14 +154,14 @@ jobs:
         run: |
           df -h .
           free -h
-          du -sh build/map-source build/map-resources build/map-tmp build/ukraine.pmtiles dist app/src/play/assets/map 2>/dev/null || true
+          du -sh build/map-source build/map-resources build/map-tmp build/*.pmtiles dist app/src/play/assets/map 2>/dev/null || true
       - name: Upload map for manual server publication
         uses: actions/upload-artifact@v4
         with:
-          name: map-ukraine-${{ github.run_id }}
+          name: map-${{ env.PACK_SLUG }}-${{ github.run_id }}
           path: |
-            dist/map-ukraine.zip
-            dist/map-ukraine.zip.sha256
+            dist/map-${{ env.PACK_SLUG }}.zip
+            dist/map-${{ env.PACK_SLUG }}.zip.sha256
             dist/map-build.json
           compression-level: 0
           retention-days: 30
@@ -164,14 +176,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: map-ukraine-${{ github.run_id }}
+          name: map-${{ env.PACK_SLUG }}-${{ github.run_id }}
           path: dist
       - name: Stage bundled map without keeping a second ZIP copy
         run: |
           mkdir -p app/src/play/assets/map
-          unzip -q dist/map-ukraine.zip -d app/src/play/assets/map
-          python3 tools/verify_map_pack.py dist/map-ukraine.zip --assets-dir app/src/play/assets/map
-          rm dist/map-ukraine.zip
+          unzip -q "dist/map-${PACK_SLUG}.zip" -d app/src/play/assets/map
+          python3 tools/verify_map_pack.py "dist/map-${PACK_SLUG}.zip" --assets-dir app/src/play/assets/map
+          rm "dist/map-${PACK_SLUG}.zip"
           df -h .
       - uses: actions/setup-java@v5
         with:
