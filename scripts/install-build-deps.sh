@@ -13,7 +13,7 @@ fi
 
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-  ca-certificates curl unzip zip python3 python3-venv \
+  ca-certificates curl unzip zip time python3 python3-venv \
   openjdk-21-jdk-headless build-essential pkg-config libssl-dev
 
 if ! id -u "${SUDO_USER:-}" >/dev/null 2>&1 || [[ -z "${SUDO_USER:-}" ]]; then
